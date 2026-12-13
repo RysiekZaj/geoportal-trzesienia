@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Geoportal trzęsień ziemi</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌍</text></svg>">
+
+  <!-- Biblioteka Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Wtyczka Leaflet.fullscreen (tryb pełnoekranowy) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-fullscreen@1.0.2/dist/leaflet.fullscreen.css">
+  <script src="https://unpkg.com/leaflet-fullscreen@1.0.2/dist/Leaflet.fullscreen.min.js"></script>
+
+  <style>
+    html, body { margin: 0; height: 100%; font-family: Arial, sans-serif; }
+    body { display: flex; flex-direction: column; }
+    header { padding: 8px 14px; background: #22303c; color: white; }
+    header h1 { margin: 0; font-size: 18px; }
+    header p { margin: 2px 0 0; font-size: 13px; }
+    #mapa { flex: 1; }
+    .legenda { background: white; padding: 8px 10px; border-radius: 5px;
+               box-shadow: 0 1px 5px rgba(0,0,0,.4); line-height: 20px; }
+    .legenda i { display: inline-block; width: 12px; height: 12px;
+                 border-radius: 50%; margin-right: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Trzęsienia ziemi na świecie</h1>
+    <p id="status">Wczytywanie danych…</p>
+  </header>
+  <div id="mapa"></div>
+
+  <script>
+    // 1. Mapa. Opcja fullscreenControl pochodzi z wtyczki.
+    const mapa = L.map('mapa', {
+      center: [20, 0],
+      zoom: 2,
+      fullscreenControl: true
+    });
+
+    // Własny prefiks w polu atrybucji (prawy dolny róg)
+    mapa.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a> | Politechnika Warszawska');
+
+    // 2. Podkłady rastrowe: dwa kafelkowe i jeden WMS
+    const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    });
+
+    const satelita = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 18,
+      attribution: 'Tiles &copy; Esri'
+    });
+
+    const batymetria = L.tileLayer.wms('https://wms.gebco.net/mapserv?', {
+      layers: 'GEBCO_LATEST',
+      format: 'image/png',
+      attribution: 'GEBCO'
+    });
+
+    osm.addTo(mapa); // podkład domyślny
+
+    // 3. Kolor zależy od głębokości, wielkość od magnitudy
+    function kolor(glebokosc) {
+      if (glebokosc < 70) return '#e31a1c';   // płytkie
+      if (glebokosc < 300) return '#ff9f1c';  // średnie
+      return '#6a3d9a';                       // głębokie
+    }
+
+    // 4. Warstwy GeoJSON (na początku puste, dane dodajemy po pobraniu)
+    const trzesienia = L.geoJSON(null, {
+      pointToLayer: function (obiekt, latlng) {
+        return L.circleMarker(latlng, {
+          radius: Math.max(3, (obiekt.properties.mag - 3) * 3),
+          fillColor: kolor(obiekt.geometry.coordinates[2]),
+          color: '#222',
+          weight: 1,
+          fillOpacity: 0.8
+        });
+      },
+      onEachFeature: function (obiekt, warstwa) {
+        const p = obiekt.properties;
+        const glebokosc = obiekt.geometry.coordinates[2];
+        warstwa.bindTooltip('M ' + p.mag.toFixed(1));
+        warstwa.bindPopup(
+          '<b>' + p.place + '</b><br>' +
+          'Magnituda: ' + p.mag.toFixed(1) + '<br>' +
+          'Głębokość: ' + glebokosc.toFixed(1) + ' km<br>' +
+          'Czas: ' + new Date(p.time).toLocaleString('pl-PL')
+        );
+      }
+    }).addTo(mapa);
+
+    const plyty = L.geoJSON(null, {
+      style: { color: '#ffd400', weight: 2 },
+      onEachFeature: function (obiekt, warstwa) {
+        warstwa.bindTooltip('Granica płyt: ' + obiekt.properties.Name, { sticky: true });
+      }
+    }).addTo(mapa);
+
+    // 5. Przełącznik warstw
+    L.control.layers(
+      { 'OpenStreetMap': osm, 'Zdjęcia satelitarne': satelita, 'Rzeźba dna (WMS)': batymetria },
+      { 'Trzęsienia ziemi': trzesienia, 'Granice płyt': plyty },
+      { collapsed: false }
+    ).addTo(mapa);
+
+    L.control.scale({ imperial: false }).addTo(mapa);
+
+    // 6. Legenda
+    const legenda = L.control({ position: 'bottomright' });
+    legenda.onAdd = function () {
+      const div = L.DomUtil.create('div', 'legenda');
+      div.innerHTML =
+        '<b>Głębokość ogniska</b><br>' +
+        '<i style="background:#e31a1c"></i>poniżej 70 km<br>' +
+        '<i style="background:#ff9f1c"></i>70–300 km<br>' +
+        '<i style="background:#6a3d9a"></i>300 km i więcej<br>' +
+        'Większe koło = większa magnituda';
+      return div;
+    };
+    legenda.addTo(mapa);
+
+    // 7. Pobranie danych
+    function pobierz(adres) {
+      return fetch(adres).then(function (odp) {
+        if (!odp.ok) throw new Error(odp.status);
+        return odp.json();
+      });
+    }
+
+    const status = document.getElementById('status');
+
+    pobierz('https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_month.geojson')
+      .then(function (dane) {
+        trzesienia.addData(dane);
+        status.textContent = 'Wstrząsy o magnitudzie 4,5+ z ostatnich 30 dni: ' +
+          dane.features.length + ' (źródło: USGS)';
+      })
+      .catch(function () {
+        status.textContent = 'Nie udało się pobrać danych o trzęsieniach.';
+      });
+
+    pobierz('https://raw.githubusercontent.com/fraxen/tectonicplates/master/GeoJSON/PB2002_boundaries.json')
+      .then(function (dane) { plyty.addData(dane); })
+      .catch(function () { console.warn('Nie udało się pobrać granic płyt.'); });
+  </script>
+</body>
+</html>
